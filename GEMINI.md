@@ -28,3 +28,4 @@ python -B scripts/map_repo.py
 # Check CODE_MAP.md for drift
 python -B scripts/map_repo.py --check
 ```
+- Continuity files (GEMINI.md, STATE.md, CODE_MAP.md, scripts/map_repo.py) are intentionally tracked and pushed to GitHub for mobile reading—do not add them to .gitignore or .git/info/exclude.
