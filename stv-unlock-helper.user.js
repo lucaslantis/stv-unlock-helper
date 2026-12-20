@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         STV Chapter Unlock Helper
 // @namespace    https://sangtacviet.app/
-// @version      1.0.2
+// @version      1.0.3
 // @description  Queue locked VIP chapters on sangtacviet.app, skip non-numbered/author notes, track daily free quota, and auto-pause on Cloudflare Turnstile (#captcha).
 // @match        https://sangtacviet.app/truyen/*
 // @match        https://*.sangtacviet.app/truyen/*
@@ -19,8 +19,9 @@
   const STORAGE_KEY = "stv_unlock_helper_v1";
   const UI_KEY = "stv_unlock_helper_ui_v1";
   const DEFAULT_DAILY_LIMIT = 100;
-  const DEFAULT_DELAY_MIN_MS = 2500;
-  const DEFAULT_DELAY_MAX_MS = 5500;
+  const DEFAULT_MAX_QUEUE = 20;
+  const DEFAULT_DELAY_MIN_MS = 5000;
+  const DEFAULT_DELAY_MAX_MS = 12000;
   const POLL_INTERVAL_MS = 500;
   const POLL_TIMEOUT_MS = 20000;
   const MIN_CONTENT_CHARS = 100;
@@ -76,7 +77,7 @@
       date: getTodayLocal(),
       usedToday: 0,
       dailyLimit: DEFAULT_DAILY_LIMIT,
-      maxQueue: 0,
+      maxQueue: DEFAULT_MAX_QUEUE,
       delayMinMs: DEFAULT_DELAY_MIN_MS,
       delayMaxMs: DEFAULT_DELAY_MAX_MS,
       running: false,
@@ -125,7 +126,13 @@
           ? Math.floor(dailyLimit)
           : DEFAULT_DAILY_LIMIT,
       maxQueue:
-        Number.isFinite(maxQueue) && maxQueue >= 0 ? Math.floor(maxQueue) : 0,
+        raw.maxQueue !== undefined &&
+        raw.maxQueue !== null &&
+        raw.maxQueue !== "" &&
+        Number.isFinite(maxQueue) &&
+        maxQueue >= 0
+          ? Math.floor(maxQueue)
+          : DEFAULT_MAX_QUEUE,
       delayMinMs,
       delayMaxMs,
       running: Boolean(raw.running),
@@ -876,9 +883,15 @@
     resetBtn.addEventListener("click", () => {
       state.running = false;
       state.bookKey = route.bookKey;
+      state.maxQueue = DEFAULT_MAX_QUEUE;
+      state.delayMinMs = DEFAULT_DELAY_MIN_MS;
+      state.delayMaxMs = DEFAULT_DELAY_MAX_MS;
       state.queue = [];
       state.doneIds = [];
       state.skippedCount = 0;
+      maxQueueInput.value = String(state.maxQueue);
+      delayMinInput.value = String(state.delayMinMs);
+      delayMaxInput.value = String(state.delayMaxMs);
       saveState(state);
       refreshCounts();
       setStatus(statusEl, "Queue reset.", null);
