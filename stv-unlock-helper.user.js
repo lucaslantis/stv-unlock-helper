@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         STV Chapter Unlock Helper
 // @namespace    https://sangtacviet.app/
-// @version      1.0.4
+// @version      1.0.5
 // @description  Queue locked VIP chapters on sangtacviet.app, skip non-numbered/author notes, track daily free quota, and auto-pause on Cloudflare Turnstile (#captcha).
 // @match        https://sangtacviet.app/truyen/*
 // @match        https://*.sangtacviet.app/truyen/*
@@ -514,6 +514,55 @@
       .stv-uh-btn:hover {
         background: #3a4456;
       }
+      .stv-uh-btn:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+        pointer-events: none;
+      }
+      .stv-uh-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 6px;
+        border-radius: 999px;
+        border: 1px solid #64748b;
+        background: #334155;
+        color: #e2e8f0;
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        white-space: nowrap;
+      }
+      .stv-uh-badge-running {
+        background: #14532d;
+        border-color: #22c55e;
+        color: #bbf7d0;
+      }
+      .stv-uh-badge-paused {
+        background: #78350f;
+        border-color: #f59e0b;
+        color: #fde68a;
+      }
+      .stv-uh-badge-captcha {
+        background: #7f1d1d;
+        border-color: #ef4444;
+        color: #fecaca;
+      }
+      .stv-uh-badge-done {
+        background: #1e3a8a;
+        border-color: #3b82f6;
+        color: #bfdbfe;
+      }
+      .stv-uh-badge-idle {
+        background: #334155;
+        border-color: #64748b;
+        color: #e2e8f0;
+      }
+      .stv-uh-title-wrap {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
       .stv-uh-btn-primary {
         background: #1d4ed8;
         border-color: #2563eb;
@@ -634,7 +683,11 @@
     }
 
     const header = makeEl("div", "stv-uh-header");
-    header.appendChild(makeEl("span", "", titleText));
+    const titleWrap = makeEl("div", "stv-uh-title-wrap");
+    titleWrap.appendChild(makeEl("span", "", titleText));
+    const badgeEl = makeEl("span", "stv-uh-badge stv-uh-badge-idle", "● IDLE");
+    titleWrap.appendChild(badgeEl);
+    header.appendChild(titleWrap);
 
     const actions = makeEl("div", "stv-uh-header-actions");
     if (tocHref) {
@@ -664,7 +717,36 @@
     document.body.appendChild(panel);
     attachDrag(panel, header, uiPrefs);
 
-    return { panel, body };
+    return { panel, body, badgeEl };
+  }
+
+  const TITLE_PREFIX_RE = /^\[(?:▶ [^\]]+|❚❚ PAUSED|⚠ CAPTCHA|✓ DONE)\]\s*/;
+  const BASE_DOC_TITLE = document.title.replace(TITLE_PREFIX_RE, "");
+
+  const BADGE_CONFIG = {
+    running: { cls: "stv-uh-badge-running", label: "● RUNNING" },
+    paused: { cls: "stv-uh-badge-paused", label: "❚❚ PAUSED" },
+    captcha: { cls: "stv-uh-badge-captcha", label: "⚠ CAPTCHA" },
+    done: { cls: "stv-uh-badge-done", label: "✓ DONE" },
+    idle: { cls: "stv-uh-badge-idle", label: "● IDLE" },
+  };
+
+  function applyIndicator(badgeEl, mode, state) {
+    const key = BADGE_CONFIG[mode] ? mode : "idle";
+    const cfg = BADGE_CONFIG[key];
+    badgeEl.className = `stv-uh-badge ${cfg.cls}`;
+    badgeEl.textContent = cfg.label;
+    if (key === "running") {
+      document.title = `[▶ ${state.usedToday}/${state.dailyLimit}] ${BASE_DOC_TITLE}`;
+    } else if (key === "paused") {
+      document.title = `[❚❚ PAUSED] ${BASE_DOC_TITLE}`;
+    } else if (key === "captcha") {
+      document.title = `[⚠ CAPTCHA] ${BASE_DOC_TITLE}`;
+    } else if (key === "done") {
+      document.title = `[✓ DONE] ${BASE_DOC_TITLE}`;
+    } else {
+      document.title = BASE_DOC_TITLE;
+    }
   }
 
   function setStatus(el, text, tone) {
@@ -675,7 +757,7 @@
   }
 
   function initTocMode(route, state, uiPrefs) {
-    const { body } = createPanelShell("STV Unlock Helper (TOC)", null, uiPrefs);
+    const { body, badgeEl } = createPanelShell("STV Helper", null, uiPrefs);
 
     const stats = makeEl("div", "stv-uh-stats");
     const lockedVal = addStatRow(stats, "Locked VIP total");
@@ -810,6 +892,7 @@
         : "0";
       quotaVal.textContent = `${state.usedToday} / ${state.dailyLimit}`;
       queueVal.textContent = String(state.queue.length);
+      pauseBtn.disabled = !state.running;
       return scan;
     }
 
@@ -874,6 +957,8 @@
       if (isCaptchaVisible()) {
         state.running = false;
         saveState(state);
+        pauseBtn.disabled = true;
+        applyIndicator(badgeEl, "captcha", state);
         setStatus(statusEl, CAPTCHA_PAUSED_STATUS, "alert");
         return;
       }
@@ -891,17 +976,23 @@
       if (state.usedToday >= state.dailyLimit) {
         state.running = false;
         saveState(state);
+        pauseBtn.disabled = true;
+        applyIndicator(badgeEl, "done", state);
         setStatus(statusEl, "Done / Daily limit reached", "ok");
         return;
       }
       if (state.queue.length === 0) {
         state.running = false;
         saveState(state);
+        pauseBtn.disabled = true;
+        applyIndicator(badgeEl, "done", state);
         setStatus(statusEl, "No locked chapters left to queue.", "ok");
         return;
       }
       state.running = true;
       saveState(state);
+      pauseBtn.disabled = false;
+      applyIndicator(badgeEl, "running", state);
       const next = state.queue[0];
       setStatus(statusEl, `Opening ${next.title}...`, "ok");
       window.location.href = next.href;
@@ -910,6 +1001,8 @@
     pauseBtn.addEventListener("click", () => {
       state.running = false;
       saveState(state);
+      pauseBtn.disabled = true;
+      applyIndicator(badgeEl, "paused", state);
       setStatus(statusEl, "Paused", null);
     });
 
@@ -929,6 +1022,7 @@
       timeoutInput.value = String(state.loadTimeoutSec);
       saveState(state);
       refreshCounts();
+      applyIndicator(badgeEl, "idle", state);
       setStatus(statusEl, "Queue reset.", null);
     });
 
@@ -936,15 +1030,21 @@
     if (isCaptchaVisible()) {
       state.running = false;
       saveState(state);
+      pauseBtn.disabled = true;
+      applyIndicator(badgeEl, "captcha", state);
       setStatus(statusEl, CAPTCHA_PAUSED_STATUS, "alert");
     } else if (state.running && state.queue.length > 0) {
+      applyIndicator(badgeEl, "paused", state);
       setStatus(
         statusEl,
         `Active queue (${state.queue.length} left). Click Start / Resume to continue.`,
         "ok"
       );
     } else if (state.usedToday >= state.dailyLimit) {
+      applyIndicator(badgeEl, "done", state);
       setStatus(statusEl, "Done / Daily limit reached", "ok");
+    } else {
+      applyIndicator(badgeEl, "idle", state);
     }
 
     const observerTarget = document.querySelector("#chaptercontainerinner");
@@ -958,11 +1058,7 @@
 
   function initReaderMode(route, state, uiPrefs) {
     const tocHref = `/truyen/${route.bookKey}/`;
-    const { body } = createPanelShell(
-      "STV Unlock Helper (Reader)",
-      tocHref,
-      uiPrefs
-    );
+    const { body, badgeEl } = createPanelShell("STV Helper", tocHref, uiPrefs);
 
     const stats = makeEl("div", "stv-uh-stats");
     const quotaVal = addStatRow(stats, "Used today");
@@ -992,6 +1088,7 @@
 
     let pollTimer = null;
     let navTimer = null;
+    let countdownTimer = null;
 
     function stopTimers() {
       if (pollTimer !== null) {
@@ -1002,6 +1099,15 @@
         clearTimeout(navTimer);
         navTimer = null;
       }
+      if (countdownTimer !== null) {
+        clearInterval(countdownTimer);
+        countdownTimer = null;
+      }
+    }
+
+    function syncButtons() {
+      resumeBtn.disabled = Boolean(state.running);
+      pauseBtn.disabled = !state.running;
     }
 
     function refreshStats() {
@@ -1009,6 +1115,7 @@
       remainingVal.textContent = String(state.queue.length);
       skippedVal.textContent = String(state.skippedCount);
       chapVal.textContent = route.chapId || "-";
+      syncButtons();
     }
 
     function pauseForCaptcha() {
@@ -1016,23 +1123,47 @@
       state.running = false;
       saveState(state);
       refreshStats();
+      applyIndicator(badgeEl, "captcha", state);
       setStatus(statusEl, CAPTCHA_PAUSED_STATUS, "alert");
     }
 
     function scheduleNextNavigation() {
+      stopTimers();
       if (state.usedToday >= state.dailyLimit || state.queue.length === 0) {
         state.running = false;
         saveState(state);
         refreshStats();
+        applyIndicator(badgeEl, "done", state);
         setStatus(statusEl, "Done / Daily limit reached", "ok");
         return;
       }
       const next = state.queue[0];
       const waitMs = getRandomDelayMs(state.delayMinMs, state.delayMaxMs);
-      const waitSec = (waitMs / 1000).toFixed(1);
-      setStatus(statusEl, `Unlocked! Next (${next.id}) in ${waitSec}s...`, "ok");
+      const deadline = Date.now() + waitMs;
+      applyIndicator(badgeEl, "running", state);
+      syncButtons();
+
+      const updateWaitText = () => {
+        if (!state.running) {
+          stopTimers();
+          return;
+        }
+        if (isCaptchaVisible()) {
+          pauseForCaptcha();
+          return;
+        }
+        const secsLeft = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+        setStatus(
+          statusEl,
+          `Unlocked! Next (${next.id}) in ${secsLeft}s...`,
+          "ok"
+        );
+      };
+
+      updateWaitText();
+      countdownTimer = setInterval(updateWaitText, 1000);
       navTimer = setTimeout(() => {
-        navTimer = null;
+        stopTimers();
         if (!state.running) return;
         if (isCaptchaVisible()) {
           pauseForCaptcha();
@@ -1042,6 +1173,7 @@
           state.running = false;
           saveState(state);
           refreshStats();
+          applyIndicator(badgeEl, "done", state);
           setStatus(statusEl, "Done / Daily limit reached", "ok");
           return;
         }
@@ -1073,6 +1205,7 @@
         state.running = false;
         saveState(state);
         refreshStats();
+        applyIndicator(badgeEl, "done", state);
         setStatus(statusEl, "Done / Daily limit reached", "ok");
         return;
       }
@@ -1093,7 +1226,9 @@
       );
       const timeoutMs = timeoutSec * 1000;
       const startedAt = Date.now();
-      setStatus(statusEl, "Waiting for chapter content...", null);
+      let lastShownSec = -1;
+      applyIndicator(badgeEl, "running", state);
+      syncButtons();
 
       const tick = () => {
         if (!state.running) {
@@ -1114,6 +1249,8 @@
           stopTimers();
           state.running = false;
           saveState(state);
+          syncButtons();
+          applyIndicator(badgeEl, "paused", state);
           setStatus(
             statusEl,
             `Paused: timed out after ${timeoutSec}s — click Resume to re-check.`,
@@ -1121,12 +1258,15 @@
           );
           return;
         }
-        const secsLeft = Math.max(0, Math.ceil((timeoutMs - elapsed) / 1000));
-        setStatus(
-          statusEl,
-          `Checking chapter load (${secsLeft}s left)...`,
-          null
-        );
+        const elapsedSec = Math.min(timeoutSec, Math.floor(elapsed / 1000));
+        if (elapsedSec !== lastShownSec) {
+          lastShownSec = elapsedSec;
+          setStatus(
+            statusEl,
+            `Loading chapter... ${elapsedSec}s / ${timeoutSec}s`,
+            null
+          );
+        }
       };
 
       tick();
@@ -1144,11 +1284,13 @@
         state.running = false;
         saveState(state);
         refreshStats();
+        applyIndicator(badgeEl, "done", state);
         setStatus(statusEl, "Done / Daily limit reached", "ok");
         return;
       }
       state.running = true;
       saveState(state);
+      syncButtons();
       startPolling();
     });
 
@@ -1156,6 +1298,8 @@
       stopTimers();
       state.running = false;
       saveState(state);
+      syncButtons();
+      applyIndicator(badgeEl, "paused", state);
       setStatus(statusEl, "Paused", null);
     });
 
@@ -1168,14 +1312,20 @@
       saveState(state);
       refreshStats();
       if (state.queue.length > 0 && state.usedToday < state.dailyLimit) {
+        applyIndicator(badgeEl, state.running ? "running" : "paused", state);
         setStatus(statusEl, `Skipped. Opening ${state.queue[0].id}...`, null);
         window.location.href = state.queue[0].href;
       } else {
         state.running = false;
         saveState(state);
+        syncButtons();
+        applyIndicator(badgeEl, "done", state);
         setStatus(statusEl, "Done / Daily limit reached", "ok");
       }
     });
+
+    window.addEventListener("beforeunload", stopTimers);
+    window.addEventListener("pagehide", stopTimers);
 
     refreshStats();
 
@@ -1184,10 +1334,13 @@
     } else if (state.running) {
       startPolling();
     } else if (state.usedToday >= state.dailyLimit) {
+      applyIndicator(badgeEl, "done", state);
       setStatus(statusEl, "Done / Daily limit reached", "ok");
     } else if (state.queue.length === 0) {
+      applyIndicator(badgeEl, "idle", state);
       setStatus(statusEl, "Queue empty — open TOC to build queue.", null);
     } else {
+      applyIndicator(badgeEl, "paused", state);
       setStatus(statusEl, "Paused — click Resume to continue.", null);
     }
   }
