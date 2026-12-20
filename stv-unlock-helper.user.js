@@ -1,9 +1,14 @@
 // ==UserScript==
 // @name         STV Chapter Unlock Helper
 // @namespace    https://sangtacviet.app/
-// @version      1.0.0
+// @version      1.0.1
 // @description  Queue locked VIP chapters on sangtacviet.app, skip non-numbered/author notes, track daily free quota, and auto-pause on Cloudflare Turnstile (#captcha).
 // @match        https://sangtacviet.app/truyen/*
+// @match        https://*.sangtacviet.app/truyen/*
+// @match        https://sangtacviet.com/truyen/*
+// @match        https://*.sangtacviet.com/truyen/*
+// @downloadURL  https://raw.githubusercontent.com/lucaslantis/stv-unlock-helper/main/stv-unlock-helper.user.js
+// @updateURL    https://raw.githubusercontent.com/lucaslantis/stv-unlock-helper/main/stv-unlock-helper.user.js
 // @grant        none
 // @run-at       document-idle
 // ==/UserScript==
@@ -59,6 +64,7 @@
       date: getTodayLocal(),
       usedToday: 0,
       dailyLimit: DEFAULT_DAILY_LIMIT,
+      maxQueue: 0,
       delayMs: DEFAULT_DELAY_MS,
       running: false,
       bookKey: bookKey || "",
@@ -76,6 +82,7 @@
     const today = getTodayLocal();
     const sameDate = raw.date === today;
     const dailyLimit = Number(raw.dailyLimit);
+    const maxQueue = Number(raw.maxQueue);
     const delayMs = Number(raw.delayMs);
     const usedToday = Number(raw.usedToday);
     const skippedCount = Number(raw.skippedCount);
@@ -90,6 +97,8 @@
         Number.isFinite(dailyLimit) && dailyLimit >= 1
           ? Math.floor(dailyLimit)
           : DEFAULT_DAILY_LIMIT,
+      maxQueue:
+        Number.isFinite(maxQueue) && maxQueue >= 0 ? Math.floor(maxQueue) : 0,
       delayMs:
         Number.isFinite(delayMs) && delayMs >= 500
           ? Math.floor(delayMs)
@@ -146,6 +155,7 @@
         1,
         Math.floor(Number(state.dailyLimit) || DEFAULT_DAILY_LIMIT)
       ),
+      maxQueue: Math.max(0, Math.floor(Number(state.maxQueue) || 0)),
       delayMs: Math.max(
         500,
         Math.floor(Number(state.delayMs) || DEFAULT_DELAY_MS)
@@ -159,6 +169,7 @@
     state.date = clean.date;
     state.usedToday = clean.usedToday;
     state.dailyLimit = clean.dailyLimit;
+    state.maxQueue = clean.maxQueue;
     state.delayMs = clean.delayMs;
     state.running = clean.running;
     state.bookKey = clean.bookKey;
@@ -394,7 +405,7 @@
       }
       .stv-uh-row {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: 1fr 1fr 1fr;
         gap: 6px;
       }
       .stv-uh-field {
@@ -624,6 +635,15 @@
     limitInput.value = String(state.dailyLimit);
     limitWrap.appendChild(limitInput);
 
+    const maxQueueWrap = makeEl("label", "stv-uh-field", "Max queue");
+    const maxQueueInput = makeEl("input");
+    maxQueueInput.type = "number";
+    maxQueueInput.min = "0";
+    maxQueueInput.step = "1";
+    maxQueueInput.title = "0 = unlimited / all";
+    maxQueueInput.value = String(state.maxQueue);
+    maxQueueWrap.appendChild(maxQueueInput);
+
     const delayWrap = makeEl("label", "stv-uh-field", "Delay (ms)");
     const delayInput = makeEl("input");
     delayInput.type = "number";
@@ -633,6 +653,7 @@
     delayWrap.appendChild(delayInput);
 
     inputsRow.appendChild(limitWrap);
+    inputsRow.appendChild(maxQueueWrap);
     inputsRow.appendChild(delayWrap);
     body.appendChild(inputsRow);
 
@@ -672,10 +693,13 @@
 
     function syncInputsToState() {
       const lim = Math.floor(Number(limitInput.value));
+      const maxQ = Math.floor(Number(maxQueueInput.value));
       const dly = Math.floor(Number(delayInput.value));
       if (Number.isFinite(lim) && lim >= 1) state.dailyLimit = lim;
+      if (Number.isFinite(maxQ) && maxQ >= 0) state.maxQueue = maxQ;
       if (Number.isFinite(dly) && dly >= 500) state.delayMs = dly;
       limitInput.value = String(state.dailyLimit);
+      maxQueueInput.value = String(state.maxQueue);
       delayInput.value = String(state.delayMs);
       uiPrefs.skipNonNumbered = Boolean(skipCheck.checked);
       saveUiPrefs(uiPrefs);
@@ -703,21 +727,30 @@
       }
       const doneSet = new Set(state.doneIds);
       const source = skipCheck.checked ? scan.numbered : scan.all;
-      state.queue = source.filter((item) => !doneSet.has(item.id));
-      const alreadyDoneCount = source.length - state.queue.length;
+      const filtered = source.filter((item) => !doneSet.has(item.id));
+      const alreadyDoneCount = source.length - filtered.length;
+      const capped = state.maxQueue > 0 && filtered.length > state.maxQueue;
+      state.queue = capped ? filtered.slice(0, state.maxQueue) : filtered;
       state.skippedCount = skipCheck.checked ? scan.nonNumbered.length : 0;
       saveState(state);
       refreshCounts();
+      const capNote = capped
+        ? ` (capped to ${state.maxQueue} of ${filtered.length})`
+        : "";
       const doneNote =
         alreadyDoneCount > 0 ? `, ${alreadyDoneCount} already done` : "";
       setStatus(
         statusEl,
-        `Queue built: ${state.queue.length} queued, ${state.skippedCount} skipped${doneNote}.`,
+        `Queue built: ${state.queue.length} queued${capNote}, ${state.skippedCount} skipped${doneNote}.`,
         "ok"
       );
     }
 
     limitInput.addEventListener("change", () => {
+      syncInputsToState();
+      refreshCounts();
+    });
+    maxQueueInput.addEventListener("change", () => {
       syncInputsToState();
       refreshCounts();
     });
