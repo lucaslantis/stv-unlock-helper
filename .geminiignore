@@ -1,0 +1,70 @@
+# Lockfiles
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+uv.lock
+poetry.lock
+Cargo.lock
+go.sum
+Gemfile.lock
+composer.lock
+
+# Media & binaries
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.svg
+*.ico
+*.mp4
+*.mp3
+*.wav
+*.pdf
+*.zip
+*.tar.gz
+*.woff
+*.woff2
+*.ttf
+*.eot
+
+# Logs & caches
+*.log
+logs/
+.cache/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.turbo/
+.eslintcache
+
+# Dependencies & virtualenvs
+node_modules/
+.venv/
+venv/
+env/
+vendor/
+
+# Build outputs
+dist/
+build/
+out/
+.next/
+.nuxt/
+.svelte-kit/
+target/
+coverage/
+*.min.js
+*.min.css
+*.map
+
+# Secrets & env files
+.env
+.env.*
+*.pem
+*.key
+
+# Large raw data dumps (>50 KB or single-line >2,000 chars)
+*.jsonl
+*.ndjson
