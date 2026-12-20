@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         STV Chapter Unlock Helper
 // @namespace    https://sangtacviet.app/
-// @version      1.0.3
+// @version      1.0.4
 // @description  Queue locked VIP chapters on sangtacviet.app, skip non-numbered/author notes, track daily free quota, and auto-pause on Cloudflare Turnstile (#captcha).
 // @match        https://sangtacviet.app/truyen/*
 // @match        https://*.sangtacviet.app/truyen/*
@@ -23,7 +23,7 @@
   const DEFAULT_DELAY_MIN_MS = 5000;
   const DEFAULT_DELAY_MAX_MS = 12000;
   const POLL_INTERVAL_MS = 500;
-  const POLL_TIMEOUT_MS = 20000;
+  const DEFAULT_LOAD_TIMEOUT_SEC = 60;
   const MIN_CONTENT_CHARS = 100;
   const NUMBERED_CHAPTER_RE = /^chương\s+\d+/i;
   const LOADING_TEXT = "Đang tải nội dung chương...";
@@ -80,6 +80,7 @@
       maxQueue: DEFAULT_MAX_QUEUE,
       delayMinMs: DEFAULT_DELAY_MIN_MS,
       delayMaxMs: DEFAULT_DELAY_MAX_MS,
+      loadTimeoutSec: DEFAULT_LOAD_TIMEOUT_SEC,
       running: false,
       bookKey: bookKey || "",
       queue: [],
@@ -99,6 +100,7 @@
     const maxQueue = Number(raw.maxQueue);
     const rawMin = Number(raw.delayMinMs);
     const rawMax = Number(raw.delayMaxMs);
+    const rawTimeout = Number(raw.loadTimeoutSec);
     let delayMinMs =
       Number.isFinite(rawMin) && rawMin >= 1000
         ? Math.floor(rawMin)
@@ -135,6 +137,14 @@
           : DEFAULT_MAX_QUEUE,
       delayMinMs,
       delayMaxMs,
+      loadTimeoutSec:
+        raw.loadTimeoutSec !== undefined &&
+        raw.loadTimeoutSec !== null &&
+        raw.loadTimeoutSec !== "" &&
+        Number.isFinite(rawTimeout) &&
+        rawTimeout > 0
+          ? Math.max(15, Math.floor(rawTimeout))
+          : DEFAULT_LOAD_TIMEOUT_SEC,
       running: Boolean(raw.running),
       bookKey: typeof raw.bookKey === "string" ? raw.bookKey : base.bookKey,
       queue: Array.isArray(raw.queue)
@@ -203,6 +213,10 @@
       maxQueue: Math.max(0, Math.floor(Number(state.maxQueue) || 0)),
       delayMinMs: cleanMin,
       delayMaxMs: cleanMax,
+      loadTimeoutSec: Math.max(
+        15,
+        Math.floor(Number(state.loadTimeoutSec) || DEFAULT_LOAD_TIMEOUT_SEC)
+      ),
       running: Boolean(state.running),
       bookKey: typeof state.bookKey === "string" ? state.bookKey : "",
       queue: Array.isArray(state.queue) ? state.queue : [],
@@ -215,6 +229,7 @@
     state.maxQueue = clean.maxQueue;
     state.delayMinMs = clean.delayMinMs;
     state.delayMaxMs = clean.delayMaxMs;
+    state.loadTimeoutSec = clean.loadTimeoutSec;
     state.running = clean.running;
     state.bookKey = clean.bookKey;
     state.queue = clean.queue;
@@ -694,7 +709,7 @@
     body.appendChild(inputsRow);
 
     const delayRow = makeEl("div", "stv-uh-row");
-    delayRow.style.gridTemplateColumns = "1fr 1fr";
+    delayRow.style.gridTemplateColumns = "1fr 1fr 1fr";
     const delayMinWrap = makeEl("label", "stv-uh-field", "Min ms");
     const delayMinInput = makeEl("input");
     delayMinInput.type = "number";
@@ -711,8 +726,17 @@
     delayMaxInput.value = String(state.delayMaxMs);
     delayMaxWrap.appendChild(delayMaxInput);
 
+    const timeoutWrap = makeEl("label", "stv-uh-field", "Timeout (s)");
+    const timeoutInput = makeEl("input");
+    timeoutInput.type = "number";
+    timeoutInput.min = "15";
+    timeoutInput.step = "5";
+    timeoutInput.value = String(state.loadTimeoutSec);
+    timeoutWrap.appendChild(timeoutInput);
+
     delayRow.appendChild(delayMinWrap);
     delayRow.appendChild(delayMaxWrap);
+    delayRow.appendChild(timeoutWrap);
     body.appendChild(delayRow);
 
     const checkWrap = makeEl("label", "stv-uh-check");
@@ -754,10 +778,14 @@
       const maxQ = Math.floor(Number(maxQueueInput.value));
       let dMin = Math.floor(Number(delayMinInput.value));
       let dMax = Math.floor(Number(delayMaxInput.value));
+      const tOut = Math.floor(Number(timeoutInput.value));
       if (Number.isFinite(lim) && lim >= 1) state.dailyLimit = lim;
       if (Number.isFinite(maxQ) && maxQ >= 0) state.maxQueue = maxQ;
       if (Number.isFinite(dMin) && dMin >= 1000) state.delayMinMs = dMin;
       if (Number.isFinite(dMax) && dMax >= 1000) state.delayMaxMs = dMax;
+      if (Number.isFinite(tOut) && tOut > 0) {
+        state.loadTimeoutSec = Math.max(15, tOut);
+      }
       if (state.delayMinMs > state.delayMaxMs) {
         const tmp = state.delayMinMs;
         state.delayMinMs = state.delayMaxMs;
@@ -767,6 +795,7 @@
       maxQueueInput.value = String(state.maxQueue);
       delayMinInput.value = String(state.delayMinMs);
       delayMaxInput.value = String(state.delayMaxMs);
+      timeoutInput.value = String(state.loadTimeoutSec);
       uiPrefs.skipNonNumbered = Boolean(skipCheck.checked);
       saveUiPrefs(uiPrefs);
       saveState(state);
@@ -828,6 +857,10 @@
       syncInputsToState();
       refreshCounts();
     });
+    timeoutInput.addEventListener("change", () => {
+      syncInputsToState();
+      refreshCounts();
+    });
     skipCheck.addEventListener("change", () => {
       uiPrefs.skipNonNumbered = Boolean(skipCheck.checked);
       saveUiPrefs(uiPrefs);
@@ -886,12 +919,14 @@
       state.maxQueue = DEFAULT_MAX_QUEUE;
       state.delayMinMs = DEFAULT_DELAY_MIN_MS;
       state.delayMaxMs = DEFAULT_DELAY_MAX_MS;
+      state.loadTimeoutSec = DEFAULT_LOAD_TIMEOUT_SEC;
       state.queue = [];
       state.doneIds = [];
       state.skippedCount = 0;
       maxQueueInput.value = String(state.maxQueue);
       delayMinInput.value = String(state.delayMinMs);
       delayMaxInput.value = String(state.delayMaxMs);
+      timeoutInput.value = String(state.loadTimeoutSec);
       saveState(state);
       refreshCounts();
       setStatus(statusEl, "Queue reset.", null);
@@ -1052,6 +1087,11 @@
         return;
       }
 
+      const timeoutSec = Math.max(
+        15,
+        Math.floor(Number(state.loadTimeoutSec) || DEFAULT_LOAD_TIMEOUT_SEC)
+      );
+      const timeoutMs = timeoutSec * 1000;
       const startedAt = Date.now();
       setStatus(statusEl, "Waiting for chapter content...", null);
 
@@ -1070,21 +1110,18 @@
           return;
         }
         const elapsed = Date.now() - startedAt;
-        if (elapsed >= POLL_TIMEOUT_MS) {
+        if (elapsed >= timeoutMs) {
           stopTimers();
           state.running = false;
           saveState(state);
           setStatus(
             statusEl,
-            "Paused: timed out after 20s — click Resume to re-check.",
+            `Paused: timed out after ${timeoutSec}s — click Resume to re-check.`,
             "alert"
           );
           return;
         }
-        const secsLeft = Math.max(
-          0,
-          Math.ceil((POLL_TIMEOUT_MS - elapsed) / 1000)
-        );
+        const secsLeft = Math.max(0, Math.ceil((timeoutMs - elapsed) / 1000));
         setStatus(
           statusEl,
           `Checking chapter load (${secsLeft}s left)...`,
