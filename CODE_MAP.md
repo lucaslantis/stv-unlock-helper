@@ -1,7 +1,7 @@
 # Code Map
 
-> 2026-12-20 | main@f8f4813 (dirty:2) | 3 files, 0.7 KB (~187 tok) | truncated:0 fallback:0
+> 2026-12-20 | main@d795ca6 (dirty:1) | 3 files, 0.8 KB (~193 tok) | truncated:0 fallback:0
 
-- `scripts/check_userscript.py` (197L): read_prev_word:39-52
-- `stv-unlock-helper.user.js` (1095L): getTodayLocal:32-38, parseRoute:40-60, createDefaultState:62-75, normalizeState:77-130, loadState:132-148, saveState:150-185, loadUiPrefs:187-211, saveUiPrefs:213-219, cleanText:221-225, isElementVisible:227-239, isCaptchaVisible:241-258, getChapterContentText:260-266, isChapterLoaded:268-278, scanLockedChapters:280-311, injectStyles:313-500, makeEl:502-507, addStatRow:509-515, attachDrag:517-564, createPanelShell:566-609, setStatus:611-616, initTocMode:618-846, initReaderMode:848-1079, main:1081-1092
+- `scripts/check_userscript.py` (198L): read_prev_word:39-52
+- `stv-unlock-helper.user.js` (1159L): getTodayLocal:33-39, parseRoute:41-61, getRandomDelayMs:63-72, createDefaultState:74-88, normalizeState:90-155, loadState:157-173, saveState:175-222, loadUiPrefs:224-248, saveUiPrefs:250-256, cleanText:258-262, isElementVisible:264-276, isCaptchaVisible:278-295, getChapterContentText:297-303, isChapterLoaded:305-315, scanLockedChapters:317-348, injectStyles:350-537, makeEl:539-544, addStatRow:546-552, attachDrag:554-601, createPanelShell:603-646, setStatus:648-653, initTocMode:655-909, initReaderMode:911-1143, main:1145-1156
 - Tooling: `scripts/map_repo.py`

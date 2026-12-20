@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         STV Chapter Unlock Helper
 // @namespace    https://sangtacviet.app/
-// @version      1.0.1
+// @version      1.0.2
 // @description  Queue locked VIP chapters on sangtacviet.app, skip non-numbered/author notes, track daily free quota, and auto-pause on Cloudflare Turnstile (#captcha).
 // @match        https://sangtacviet.app/truyen/*
 // @match        https://*.sangtacviet.app/truyen/*
@@ -19,7 +19,8 @@
   const STORAGE_KEY = "stv_unlock_helper_v1";
   const UI_KEY = "stv_unlock_helper_ui_v1";
   const DEFAULT_DAILY_LIMIT = 100;
-  const DEFAULT_DELAY_MS = 3500;
+  const DEFAULT_DELAY_MIN_MS = 2500;
+  const DEFAULT_DELAY_MAX_MS = 5500;
   const POLL_INTERVAL_MS = 500;
   const POLL_TIMEOUT_MS = 20000;
   const MIN_CONTENT_CHARS = 100;
@@ -59,13 +60,25 @@
     return null;
   }
 
+  function getRandomDelayMs(min, max) {
+    let lo = Math.max(1000, Math.floor(Number(min) || DEFAULT_DELAY_MIN_MS));
+    let hi = Math.max(1000, Math.floor(Number(max) || DEFAULT_DELAY_MAX_MS));
+    if (lo > hi) {
+      const tmp = lo;
+      lo = hi;
+      hi = tmp;
+    }
+    return Math.floor(Math.random() * (hi - lo + 1)) + lo;
+  }
+
   function createDefaultState(bookKey) {
     return {
       date: getTodayLocal(),
       usedToday: 0,
       dailyLimit: DEFAULT_DAILY_LIMIT,
       maxQueue: 0,
-      delayMs: DEFAULT_DELAY_MS,
+      delayMinMs: DEFAULT_DELAY_MIN_MS,
+      delayMaxMs: DEFAULT_DELAY_MAX_MS,
       running: false,
       bookKey: bookKey || "",
       queue: [],
@@ -83,7 +96,21 @@
     const sameDate = raw.date === today;
     const dailyLimit = Number(raw.dailyLimit);
     const maxQueue = Number(raw.maxQueue);
-    const delayMs = Number(raw.delayMs);
+    const rawMin = Number(raw.delayMinMs);
+    const rawMax = Number(raw.delayMaxMs);
+    let delayMinMs =
+      Number.isFinite(rawMin) && rawMin >= 1000
+        ? Math.floor(rawMin)
+        : DEFAULT_DELAY_MIN_MS;
+    let delayMaxMs =
+      Number.isFinite(rawMax) && rawMax >= 1000
+        ? Math.floor(rawMax)
+        : DEFAULT_DELAY_MAX_MS;
+    if (delayMinMs > delayMaxMs) {
+      const tmp = delayMinMs;
+      delayMinMs = delayMaxMs;
+      delayMaxMs = tmp;
+    }
     const usedToday = Number(raw.usedToday);
     const skippedCount = Number(raw.skippedCount);
 
@@ -99,10 +126,8 @@
           : DEFAULT_DAILY_LIMIT,
       maxQueue:
         Number.isFinite(maxQueue) && maxQueue >= 0 ? Math.floor(maxQueue) : 0,
-      delayMs:
-        Number.isFinite(delayMs) && delayMs >= 500
-          ? Math.floor(delayMs)
-          : DEFAULT_DELAY_MS,
+      delayMinMs,
+      delayMaxMs,
       running: Boolean(raw.running),
       bookKey: typeof raw.bookKey === "string" ? raw.bookKey : base.bookKey,
       queue: Array.isArray(raw.queue)
@@ -148,6 +173,19 @@
   }
 
   function saveState(state) {
+    let cleanMin = Math.max(
+      1000,
+      Math.floor(Number(state.delayMinMs) || DEFAULT_DELAY_MIN_MS)
+    );
+    let cleanMax = Math.max(
+      1000,
+      Math.floor(Number(state.delayMaxMs) || DEFAULT_DELAY_MAX_MS)
+    );
+    if (cleanMin > cleanMax) {
+      const tmp = cleanMin;
+      cleanMin = cleanMax;
+      cleanMax = tmp;
+    }
     const clean = {
       date: getTodayLocal(),
       usedToday: Math.max(0, Math.floor(Number(state.usedToday) || 0)),
@@ -156,10 +194,8 @@
         Math.floor(Number(state.dailyLimit) || DEFAULT_DAILY_LIMIT)
       ),
       maxQueue: Math.max(0, Math.floor(Number(state.maxQueue) || 0)),
-      delayMs: Math.max(
-        500,
-        Math.floor(Number(state.delayMs) || DEFAULT_DELAY_MS)
-      ),
+      delayMinMs: cleanMin,
+      delayMaxMs: cleanMax,
       running: Boolean(state.running),
       bookKey: typeof state.bookKey === "string" ? state.bookKey : "",
       queue: Array.isArray(state.queue) ? state.queue : [],
@@ -170,7 +206,8 @@
     state.usedToday = clean.usedToday;
     state.dailyLimit = clean.dailyLimit;
     state.maxQueue = clean.maxQueue;
-    state.delayMs = clean.delayMs;
+    state.delayMinMs = clean.delayMinMs;
+    state.delayMaxMs = clean.delayMaxMs;
     state.running = clean.running;
     state.bookKey = clean.bookKey;
     state.queue = clean.queue;
@@ -627,6 +664,7 @@
     body.appendChild(stats);
 
     const inputsRow = makeEl("div", "stv-uh-row");
+    inputsRow.style.gridTemplateColumns = "1fr 1fr";
     const limitWrap = makeEl("label", "stv-uh-field", "Daily limit");
     const limitInput = makeEl("input");
     limitInput.type = "number";
@@ -644,18 +682,31 @@
     maxQueueInput.value = String(state.maxQueue);
     maxQueueWrap.appendChild(maxQueueInput);
 
-    const delayWrap = makeEl("label", "stv-uh-field", "Delay (ms)");
-    const delayInput = makeEl("input");
-    delayInput.type = "number";
-    delayInput.min = "500";
-    delayInput.step = "100";
-    delayInput.value = String(state.delayMs);
-    delayWrap.appendChild(delayInput);
-
     inputsRow.appendChild(limitWrap);
     inputsRow.appendChild(maxQueueWrap);
-    inputsRow.appendChild(delayWrap);
     body.appendChild(inputsRow);
+
+    const delayRow = makeEl("div", "stv-uh-row");
+    delayRow.style.gridTemplateColumns = "1fr 1fr";
+    const delayMinWrap = makeEl("label", "stv-uh-field", "Min ms");
+    const delayMinInput = makeEl("input");
+    delayMinInput.type = "number";
+    delayMinInput.min = "1000";
+    delayMinInput.step = "100";
+    delayMinInput.value = String(state.delayMinMs);
+    delayMinWrap.appendChild(delayMinInput);
+
+    const delayMaxWrap = makeEl("label", "stv-uh-field", "Max ms");
+    const delayMaxInput = makeEl("input");
+    delayMaxInput.type = "number";
+    delayMaxInput.min = "1000";
+    delayMaxInput.step = "100";
+    delayMaxInput.value = String(state.delayMaxMs);
+    delayMaxWrap.appendChild(delayMaxInput);
+
+    delayRow.appendChild(delayMinWrap);
+    delayRow.appendChild(delayMaxWrap);
+    body.appendChild(delayRow);
 
     const checkWrap = makeEl("label", "stv-uh-check");
     const skipCheck = makeEl("input");
@@ -694,13 +745,21 @@
     function syncInputsToState() {
       const lim = Math.floor(Number(limitInput.value));
       const maxQ = Math.floor(Number(maxQueueInput.value));
-      const dly = Math.floor(Number(delayInput.value));
+      let dMin = Math.floor(Number(delayMinInput.value));
+      let dMax = Math.floor(Number(delayMaxInput.value));
       if (Number.isFinite(lim) && lim >= 1) state.dailyLimit = lim;
       if (Number.isFinite(maxQ) && maxQ >= 0) state.maxQueue = maxQ;
-      if (Number.isFinite(dly) && dly >= 500) state.delayMs = dly;
+      if (Number.isFinite(dMin) && dMin >= 1000) state.delayMinMs = dMin;
+      if (Number.isFinite(dMax) && dMax >= 1000) state.delayMaxMs = dMax;
+      if (state.delayMinMs > state.delayMaxMs) {
+        const tmp = state.delayMinMs;
+        state.delayMinMs = state.delayMaxMs;
+        state.delayMaxMs = tmp;
+      }
       limitInput.value = String(state.dailyLimit);
       maxQueueInput.value = String(state.maxQueue);
-      delayInput.value = String(state.delayMs);
+      delayMinInput.value = String(state.delayMinMs);
+      delayMaxInput.value = String(state.delayMaxMs);
       uiPrefs.skipNonNumbered = Boolean(skipCheck.checked);
       saveUiPrefs(uiPrefs);
       saveState(state);
@@ -754,7 +813,11 @@
       syncInputsToState();
       refreshCounts();
     });
-    delayInput.addEventListener("change", () => {
+    delayMinInput.addEventListener("change", () => {
+      syncInputsToState();
+      refreshCounts();
+    });
+    delayMaxInput.addEventListener("change", () => {
       syncInputsToState();
       refreshCounts();
     });
@@ -917,7 +980,8 @@
         return;
       }
       const next = state.queue[0];
-      const waitSec = (state.delayMs / 1000).toFixed(1);
+      const waitMs = getRandomDelayMs(state.delayMinMs, state.delayMaxMs);
+      const waitSec = (waitMs / 1000).toFixed(1);
       setStatus(statusEl, `Unlocked! Next (${next.id}) in ${waitSec}s...`, "ok");
       navTimer = setTimeout(() => {
         navTimer = null;
@@ -934,7 +998,7 @@
           return;
         }
         window.location.href = state.queue[0].href;
-      }, state.delayMs);
+      }, waitMs);
     }
 
     function markCurrentDoneAndAdvance() {
