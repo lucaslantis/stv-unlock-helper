@@ -189,6 +189,39 @@
     return state;
   }
 
+  function readStoredState(fallbackBookKey) {
+    try {
+      const text = localStorage.getItem(STORAGE_KEY);
+      if (!text) return null;
+      const raw = JSON.parse(text);
+      return normalizeState(raw, fallbackBookKey);
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function syncStateFromStorage(targetState, fallbackBookKey) {
+    const latest = readStoredState(fallbackBookKey || targetState.bookKey);
+    if (latest) {
+      Object.assign(targetState, latest);
+      return true;
+    }
+    const today = getTodayLocal();
+    if (targetState.date && targetState.date !== today) {
+      targetState.date = today;
+      targetState.usedToday = 0;
+    }
+    return false;
+  }
+
+  function mutateAndSaveState(targetState, fallbackBookKey, mutator) {
+    syncStateFromStorage(targetState, fallbackBookKey);
+    if (typeof mutator === "function") {
+      mutator(targetState);
+    }
+    saveState(targetState);
+  }
+
   function saveState(state) {
     let cleanMin = Math.max(
       1000,
@@ -203,9 +236,13 @@
       cleanMin = cleanMax;
       cleanMax = tmp;
     }
+    const today = getTodayLocal();
+    const rolledOver = Boolean(state.date && state.date !== today);
     const clean = {
-      date: getTodayLocal(),
-      usedToday: Math.max(0, Math.floor(Number(state.usedToday) || 0)),
+      date: today,
+      usedToday: rolledOver
+        ? 0
+        : Math.max(0, Math.floor(Number(state.usedToday) || 0)),
       dailyLimit: Math.max(
         1,
         Math.floor(Number(state.dailyLimit) || DEFAULT_DAILY_LIMIT)
@@ -303,17 +340,19 @@
       if (isElementVisible(captchaEl)) {
         return true;
       }
-      const innerWidget = captchaEl.querySelector(
-        ".cf-turnstile, iframe[src*='challenges.cloudflare.com']"
+      const innerWidgets = Array.from(
+        captchaEl.querySelectorAll(
+          ".cf-turnstile, iframe[src*='challenges.cloudflare.com']"
+        )
       );
-      if (isElementVisible(innerWidget)) {
+      if (innerWidgets.some(isElementVisible)) {
         return true;
       }
     }
-    const strayWidget = document.querySelector(
-      "iframe[src*='challenges.cloudflare.com']"
+    const strayWidgets = Array.from(
+      document.querySelectorAll("iframe[src*='challenges.cloudflare.com']")
     );
-    return isElementVisible(strayWidget);
+    return strayWidgets.some(isElementVisible);
   }
 
   function getChapterContentText() {
@@ -856,13 +895,17 @@
     body.appendChild(statusEl);
 
     function syncInputsToState() {
+      syncStateFromStorage(state, route.bookKey);
       const lim = Math.floor(Number(limitInput.value));
-      const maxQ = Math.floor(Number(maxQueueInput.value));
+      const maxQRaw = maxQueueInput.value.trim();
+      const maxQ = Math.floor(Number(maxQRaw));
       let dMin = Math.floor(Number(delayMinInput.value));
       let dMax = Math.floor(Number(delayMaxInput.value));
       const tOut = Math.floor(Number(timeoutInput.value));
       if (Number.isFinite(lim) && lim >= 1) state.dailyLimit = lim;
-      if (Number.isFinite(maxQ) && maxQ >= 0) state.maxQueue = maxQ;
+      if (maxQRaw !== "" && Number.isFinite(maxQ) && maxQ >= 0) {
+        state.maxQueue = maxQ;
+      }
       if (Number.isFinite(dMin) && dMin >= 1000) state.delayMinMs = dMin;
       if (Number.isFinite(dMax) && dMax >= 1000) state.delayMaxMs = dMax;
       if (Number.isFinite(tOut) && tOut > 0) {
@@ -999,28 +1042,31 @@
     });
 
     pauseBtn.addEventListener("click", () => {
-      state.running = false;
-      saveState(state);
+      mutateAndSaveState(state, route.bookKey, (s) => {
+        s.running = false;
+      });
       pauseBtn.disabled = true;
+      refreshCounts();
       applyIndicator(badgeEl, "paused", state);
       setStatus(statusEl, "Paused", null);
     });
 
     resetBtn.addEventListener("click", () => {
-      state.running = false;
-      state.bookKey = route.bookKey;
-      state.maxQueue = DEFAULT_MAX_QUEUE;
-      state.delayMinMs = DEFAULT_DELAY_MIN_MS;
-      state.delayMaxMs = DEFAULT_DELAY_MAX_MS;
-      state.loadTimeoutSec = DEFAULT_LOAD_TIMEOUT_SEC;
-      state.queue = [];
-      state.doneIds = [];
-      state.skippedCount = 0;
+      mutateAndSaveState(state, route.bookKey, (s) => {
+        s.running = false;
+        s.bookKey = route.bookKey;
+        s.maxQueue = DEFAULT_MAX_QUEUE;
+        s.delayMinMs = DEFAULT_DELAY_MIN_MS;
+        s.delayMaxMs = DEFAULT_DELAY_MAX_MS;
+        s.loadTimeoutSec = DEFAULT_LOAD_TIMEOUT_SEC;
+        s.queue = [];
+        s.doneIds = [];
+        s.skippedCount = 0;
+      });
       maxQueueInput.value = String(state.maxQueue);
       delayMinInput.value = String(state.delayMinMs);
       delayMaxInput.value = String(state.delayMaxMs);
       timeoutInput.value = String(state.loadTimeoutSec);
-      saveState(state);
       refreshCounts();
       applyIndicator(badgeEl, "idle", state);
       setStatus(statusEl, "Queue reset.", null);
@@ -1028,12 +1074,17 @@
 
     refreshCounts();
     if (isCaptchaVisible()) {
-      state.running = false;
-      saveState(state);
+      mutateAndSaveState(state, route.bookKey, (s) => {
+        s.running = false;
+      });
       pauseBtn.disabled = true;
       applyIndicator(badgeEl, "captcha", state);
       setStatus(statusEl, CAPTCHA_PAUSED_STATUS, "alert");
     } else if (state.running && state.queue.length > 0) {
+      mutateAndSaveState(state, route.bookKey, (s) => {
+        s.running = false;
+      });
+      pauseBtn.disabled = true;
       applyIndicator(badgeEl, "paused", state);
       setStatus(
         statusEl,
@@ -1046,6 +1097,33 @@
     } else {
       applyIndicator(badgeEl, "idle", state);
     }
+
+    window.addEventListener("storage", (ev) => {
+      if (ev.key !== STORAGE_KEY) return;
+      if (ev.newValue === null) {
+        Object.assign(state, createDefaultState(route.bookKey));
+      } else {
+        syncStateFromStorage(state, route.bookKey);
+      }
+      limitInput.value = String(state.dailyLimit);
+      maxQueueInput.value = String(state.maxQueue);
+      delayMinInput.value = String(state.delayMinMs);
+      delayMaxInput.value = String(state.delayMaxMs);
+      timeoutInput.value = String(state.loadTimeoutSec);
+      refreshCounts();
+      if (isCaptchaVisible()) {
+        applyIndicator(badgeEl, "captcha", state);
+      } else if (state.running && state.queue.length > 0) {
+        applyIndicator(badgeEl, "running", state);
+      } else if (state.usedToday >= state.dailyLimit) {
+        applyIndicator(badgeEl, "done", state);
+        setStatus(statusEl, "Done / Daily limit reached", "ok");
+      } else if (state.queue.length > 0) {
+        applyIndicator(badgeEl, "paused", state);
+      } else {
+        applyIndicator(badgeEl, "idle", state);
+      }
+    });
 
     const observerTarget = document.querySelector("#chaptercontainerinner");
     if (observerTarget) {
@@ -1105,8 +1183,16 @@
       }
     }
 
+    function isCurrentChapterQueued() {
+      return (
+        state.bookKey === route.bookKey &&
+        Boolean(route.chapId) &&
+        state.queue.some((i) => i.id === route.chapId)
+      );
+    }
+
     function syncButtons() {
-      resumeBtn.disabled = Boolean(state.running);
+      resumeBtn.disabled = Boolean(state.running) || state.queue.length === 0;
       pauseBtn.disabled = !state.running;
     }
 
@@ -1120,8 +1206,9 @@
 
     function pauseForCaptcha() {
       stopTimers();
-      state.running = false;
-      saveState(state);
+      mutateAndSaveState(state, route.bookKey, (s) => {
+        s.running = false;
+      });
       refreshStats();
       applyIndicator(badgeEl, "captcha", state);
       setStatus(statusEl, CAPTCHA_PAUSED_STATUS, "alert");
@@ -1129,9 +1216,11 @@
 
     function scheduleNextNavigation() {
       stopTimers();
+      syncStateFromStorage(state, route.bookKey);
       if (state.usedToday >= state.dailyLimit || state.queue.length === 0) {
-        state.running = false;
-        saveState(state);
+        mutateAndSaveState(state, route.bookKey, (s) => {
+          s.running = false;
+        });
         refreshStats();
         applyIndicator(badgeEl, "done", state);
         setStatus(statusEl, "Done / Daily limit reached", "ok");
@@ -1164,17 +1253,33 @@
       countdownTimer = setInterval(updateWaitText, 1000);
       navTimer = setTimeout(() => {
         stopTimers();
-        if (!state.running) return;
+        syncStateFromStorage(state, route.bookKey);
+        if (!state.running) {
+          refreshStats();
+          applyIndicator(badgeEl, "paused", state);
+          return;
+        }
         if (isCaptchaVisible()) {
           pauseForCaptcha();
           return;
         }
         if (state.usedToday >= state.dailyLimit || state.queue.length === 0) {
-          state.running = false;
-          saveState(state);
+          mutateAndSaveState(state, route.bookKey, (s) => {
+            s.running = false;
+          });
           refreshStats();
           applyIndicator(badgeEl, "done", state);
           setStatus(statusEl, "Done / Daily limit reached", "ok");
+          return;
+        }
+        if (state.bookKey !== route.bookKey) {
+          refreshStats();
+          applyIndicator(badgeEl, "idle", state);
+          setStatus(
+            statusEl,
+            "Idle — active queue belongs to another book.",
+            null
+          );
           return;
         }
         window.location.href = state.queue[0].href;
@@ -1182,28 +1287,48 @@
     }
 
     function markCurrentDoneAndAdvance() {
-      const chapId = route.chapId;
-      if (chapId && !state.doneIds.includes(chapId)) {
-        state.doneIds.push(chapId);
-        state.usedToday += 1;
+      syncStateFromStorage(state, route.bookKey);
+      if (!isCurrentChapterQueued()) {
+        stopTimers();
+        if (state.bookKey === route.bookKey) {
+          mutateAndSaveState(state, route.bookKey, (s) => {
+            s.running = false;
+          });
+        }
+        refreshStats();
+        applyIndicator(badgeEl, "paused", state);
+        setStatus(
+          statusEl,
+          "Paused: chapter is not in active queue for this book.",
+          "alert"
+        );
+        return;
       }
-      if (chapId) {
-        state.queue = state.queue.filter((item) => item.id !== chapId);
-      }
-      saveState(state);
+      mutateAndSaveState(state, route.bookKey, (s) => {
+        const chapId = route.chapId;
+        if (chapId && !s.doneIds.includes(chapId)) {
+          s.doneIds.push(chapId);
+          s.usedToday += 1;
+        }
+        if (chapId) {
+          s.queue = s.queue.filter((item) => item.id !== chapId);
+        }
+      });
       refreshStats();
       scheduleNextNavigation();
     }
 
     function startPolling() {
       stopTimers();
+      syncStateFromStorage(state, route.bookKey);
       if (isCaptchaVisible()) {
         pauseForCaptcha();
         return;
       }
       if (state.usedToday >= state.dailyLimit) {
-        state.running = false;
-        saveState(state);
+        mutateAndSaveState(state, route.bookKey, (s) => {
+          s.running = false;
+        });
         refreshStats();
         applyIndicator(badgeEl, "done", state);
         setStatus(statusEl, "Done / Daily limit reached", "ok");
@@ -1212,6 +1337,7 @@
 
       // If this chapter was already processed and queue still has items, move on.
       if (
+        state.bookKey === route.bookKey &&
         route.chapId &&
         state.doneIds.includes(route.chapId) &&
         !state.queue.some((item) => item.id === route.chapId)
@@ -1247,9 +1373,10 @@
         const elapsed = Date.now() - startedAt;
         if (elapsed >= timeoutMs) {
           stopTimers();
-          state.running = false;
-          saveState(state);
-          syncButtons();
+          mutateAndSaveState(state, route.bookKey, (s) => {
+            s.running = false;
+          });
+          refreshStats();
           applyIndicator(badgeEl, "paused", state);
           setStatus(
             statusEl,
@@ -1276,51 +1403,126 @@
     }
 
     resumeBtn.addEventListener("click", () => {
+      syncStateFromStorage(state, route.bookKey);
       if (isCaptchaVisible()) {
-        pauseForCaptcha();
+        if (isCurrentChapterQueued()) {
+          pauseForCaptcha();
+        } else {
+          refreshStats();
+          applyIndicator(badgeEl, "captcha", state);
+          setStatus(statusEl, CAPTCHA_PAUSED_STATUS, "alert");
+        }
+        return;
+      }
+      if (state.queue.length === 0) {
+        refreshStats();
+        applyIndicator(badgeEl, "idle", state);
+        setStatus(statusEl, "Queue empty — open TOC to build queue.", null);
+        return;
+      }
+      if (!isCurrentChapterQueued()) {
+        refreshStats();
+        applyIndicator(badgeEl, "paused", state);
+        setStatus(
+          statusEl,
+          state.bookKey !== route.bookKey
+            ? "Cannot resume: active queue belongs to another book."
+            : "Cannot resume: this chapter is not in the active queue.",
+          "alert"
+        );
         return;
       }
       if (state.usedToday >= state.dailyLimit) {
-        state.running = false;
-        saveState(state);
+        mutateAndSaveState(state, route.bookKey, (s) => {
+          s.running = false;
+        });
         refreshStats();
         applyIndicator(badgeEl, "done", state);
         setStatus(statusEl, "Done / Daily limit reached", "ok");
         return;
       }
-      state.running = true;
-      saveState(state);
-      syncButtons();
+      mutateAndSaveState(state, route.bookKey, (s) => {
+        s.running = true;
+      });
+      refreshStats();
       startPolling();
     });
 
     pauseBtn.addEventListener("click", () => {
       stopTimers();
-      state.running = false;
-      saveState(state);
-      syncButtons();
+      mutateAndSaveState(state, route.bookKey, (s) => {
+        s.running = false;
+      });
+      refreshStats();
       applyIndicator(badgeEl, "paused", state);
       setStatus(statusEl, "Paused", null);
     });
 
     skipBtn.addEventListener("click", () => {
-      stopTimers();
-      if (route.chapId) {
-        state.queue = state.queue.filter((item) => item.id !== route.chapId);
+      syncStateFromStorage(state, route.bookKey);
+      if (!isCurrentChapterQueued()) {
+        refreshStats();
+        setStatus(
+          statusEl,
+          state.bookKey !== route.bookKey
+            ? "Cannot skip: active queue belongs to another book."
+            : "Cannot skip: this chapter is not in the active queue.",
+          "alert"
+        );
+        return;
       }
-      state.skippedCount += 1;
-      saveState(state);
+      stopTimers();
+      mutateAndSaveState(state, route.bookKey, (s) => {
+        if (route.chapId) {
+          s.queue = s.queue.filter((item) => item.id !== route.chapId);
+        }
+        s.skippedCount += 1;
+      });
       refreshStats();
       if (state.queue.length > 0 && state.usedToday < state.dailyLimit) {
         applyIndicator(badgeEl, state.running ? "running" : "paused", state);
         setStatus(statusEl, `Skipped. Opening ${state.queue[0].id}...`, null);
         window.location.href = state.queue[0].href;
       } else {
-        state.running = false;
-        saveState(state);
-        syncButtons();
+        mutateAndSaveState(state, route.bookKey, (s) => {
+          s.running = false;
+        });
+        refreshStats();
         applyIndicator(badgeEl, "done", state);
         setStatus(statusEl, "Done / Daily limit reached", "ok");
+      }
+    });
+
+    window.addEventListener("storage", (ev) => {
+      if (ev.key !== STORAGE_KEY) return;
+      const wasRunning = state.running;
+      if (ev.newValue === null) {
+        Object.assign(state, createDefaultState(route.bookKey));
+      } else {
+        syncStateFromStorage(state, route.bookKey);
+      }
+      if (!state.running || !isCurrentChapterQueued()) {
+        stopTimers();
+      }
+      refreshStats();
+      if (isCaptchaVisible()) {
+        applyIndicator(badgeEl, "captcha", state);
+        setStatus(statusEl, CAPTCHA_PAUSED_STATUS, "alert");
+      } else if (!state.running && wasRunning) {
+        applyIndicator(badgeEl, "paused", state);
+        setStatus(statusEl, "Paused from another tab.", null);
+      } else if (state.usedToday >= state.dailyLimit) {
+        applyIndicator(badgeEl, "done", state);
+        setStatus(statusEl, "Done / Daily limit reached", "ok");
+      } else if (state.queue.length === 0) {
+        applyIndicator(badgeEl, "idle", state);
+        setStatus(statusEl, "Queue empty — open TOC to build queue.", null);
+      } else if (state.running && isCurrentChapterQueued()) {
+        applyIndicator(badgeEl, "running", state);
+      } else if (!isCurrentChapterQueued()) {
+        applyIndicator(badgeEl, "idle", state);
+      } else {
+        applyIndicator(badgeEl, "paused", state);
       }
     });
 
@@ -1330,8 +1532,13 @@
     refreshStats();
 
     if (isCaptchaVisible()) {
-      pauseForCaptcha();
-    } else if (state.running) {
+      if (isCurrentChapterQueued()) {
+        pauseForCaptcha();
+      } else {
+        applyIndicator(badgeEl, "captcha", state);
+        setStatus(statusEl, CAPTCHA_PAUSED_STATUS, "alert");
+      }
+    } else if (state.running && isCurrentChapterQueued()) {
       startPolling();
     } else if (state.usedToday >= state.dailyLimit) {
       applyIndicator(badgeEl, "done", state);
@@ -1339,6 +1546,15 @@
     } else if (state.queue.length === 0) {
       applyIndicator(badgeEl, "idle", state);
       setStatus(statusEl, "Queue empty — open TOC to build queue.", null);
+    } else if (!isCurrentChapterQueued()) {
+      applyIndicator(badgeEl, "idle", state);
+      setStatus(
+        statusEl,
+        state.bookKey !== route.bookKey
+          ? "Idle — active queue belongs to another book."
+          : "Idle — this chapter is not in the active queue.",
+        null
+      );
     } else {
       applyIndicator(badgeEl, "paused", state);
       setStatus(statusEl, "Paused — click Resume to continue.", null);
